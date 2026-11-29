@@ -142,7 +142,7 @@ give the same score, move and node count at a fixed depth.
 net, `wait MS` pauses). [chessautoprep.com/bughouse](https://chessautoprep.com/bughouse)
 runs it.
 
-Three reports are for pages like that one:
+Four reports are for pages like that one:
 
 - Every go that prices the partner board prints `info string hb_values
   {...}`: for each colour, how much better that side stands with one more
@@ -152,6 +152,12 @@ Three reports are for pages like that one:
   followed by `info string hb_fed multipv N cp X`: how much of that line's
   score is what its captures are worth on the partner board, from the side
   to move. The score minus `X` is the board's own score along the line.
+- With coordination on, `info string hb_coord {...}` names the move played
+  in `decision_line` with its score, depth and line, from a search of the
+  board as it stands that had that move as its best root move, so the move
+  can have a score even when it is not the first move of the printed main
+  line. It is absent when no such search had it as its best move; read the
+  last `hb_coord` line of a go.
 - `hbvalues board A|B movetime N` measures that table for one board,
   deepening by two plies while the time lasts, and ends with `bestmove
   (none)`.

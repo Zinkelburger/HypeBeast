@@ -155,6 +155,71 @@ bool PricesOn = false;   // this go's main-pool searches use feed prices
 Forecast Fc;             // this go's arrival forecast (v4)
 bool WorldsOn = false;   // this go chooses over forecast worlds
 
+// This go's searches of our own board that can supply a move, kept only for
+// the decision_line report. The move choice never reads them.
+struct OwnSearches {
+  ProbeResult extension, safety, compare;
+  bool extensionUsed = false;
+};
+OwnSearches Own;
+
+/// ,"decision_line":{...} for our move m: the score, completed depth and line
+/// of the first search, in order of preference, whose last completed
+/// iteration had m as its best root move; empty when none had. The search
+/// that supplied m comes first: `first` (the draw policy's search), the
+/// extension when it was used, the main search when m is its choice, then the
+/// comparison and the safety search. The arrival worlds' searches are left
+/// out: they score a board with pieces in hand that have not arrived. The
+/// line stops before the first move that is not legal on our board as it
+/// stands (a virtual drop of the chance search).
+std::string decision_line(const CoordinatorContext& ctx, Move m,
+                          const ProbeResult* first = nullptr, const std::string& firstTag = "") {
+  std::vector<std::pair<std::string, const ProbeResult*>> order;
+  if (first)
+      order.emplace_back(firstTag, first);
+  if (Own.extensionUsed)
+      order.emplace_back("extension", &Own.extension);
+  if (ctx.main.status == ProbeResult::OK && ctx.main.finalMove == m)
+      order.emplace_back("main", &ctx.main);
+  order.emplace_back("compare", &Own.compare);
+  order.emplace_back("safety", &Own.safety);
+  order.emplace_back("main", &ctx.main);
+  for (const auto& [tag, r] : order)
+  {
+      if (!r->usable_exact() || r->move != m || r->pv.empty())
+          continue;
+      const Position& root = ctx.actual.pos(ctx.board);
+      StateListPtr states(new std::deque<StateInfo>(1));
+      Position p;
+      p.set(root.variant(), root.fen(false, true), root.is_chess960(), &states->back(), Threads.main());
+      // Replayed moves are not searched nodes (as in hb_fed_along).
+      const uint64_t nodes = Threads.main()->nodes.load(std::memory_order_relaxed);
+      std::ostringstream pv;
+      size_t n = 0;
+      for (Move x : r->pv)
+      {
+          if (!p.pseudo_legal(x) || !p.legal(x))
+              break;
+          pv << (n++ ? "," : "") << json_str(UCI::move(p, x));
+          states->emplace_back();
+          p.do_move(x, states->back());
+      }
+      Threads.main()->nodes.store(nodes, std::memory_order_relaxed);
+      if (!n)
+          continue;
+      const Value v = r->score;
+      std::ostringstream ss;
+      ss << ",\"decision_line\":{\"move\":" << json_str(UCI::move(root, m));
+      if (std::abs(v) < VALUE_MATE_IN_MAX_PLY)
+          ss << ",\"cp\":" << v * 100 / PawnValueEg;
+      else
+          ss << ",\"mate\":" << (v > 0 ? VALUE_MATE - v + 1 : -VALUE_MATE - v - 1) / 2;
+      ss << ",\"depth\":" << int(r->depth) << ",\"pv\":[" << pv.str() << "],\"source\":" << json_str(tag) << "}";
+      return ss.str();
+  }
+  return "";
+}
+
 enum Tier { SAFE = 0, SOFT = 1, CERTAIN = 2 };
 
 int clock_of(const CoordinatorContext& ctx, int board, Color c) {
@@ -800,10 +865,12 @@ Decision coordinate(CoordinatorContext& ctx) {
   MoveList<LEGAL> legal(root);
   DecisionLog& log = ctx.log;
   std::ostringstream js;                      // hb_coord report
+  Own = OwnSearches();
   auto finish = [&](Decision dec, const std::string& why) {
       dec.reason = why;
       log.set("coord_reason", why);
-      sync_cout << "info string hb_coord {\"reason\":" << json_str(why) << js.str() << "}" << sync_endl;
+      const std::string line = dec.pass ? "" : decision_line(ctx, dec.move);
+      sync_cout << "info string hb_coord {\"reason\":" << json_str(why) << js.str() << line << "}" << sync_endl;
       return dec;
   };
 
@@ -1184,6 +1251,7 @@ Decision coordinate(CoordinatorContext& ctx) {
       {
           Move pick = pool.front();
           ProbeResult sr = run_main_search(ctx.actual, ctx.board, ctx.budget, Phase::COMPARE, &log, pool, 1, "safety", 0.4);
+          Own.safety = sr;
           if (sr.status == ProbeResult::OK && sr.finalMove != MOVE_NONE
               && std::count(pool.begin(), pool.end(), sr.finalMove))
               pick = sr.finalMove;
@@ -1251,6 +1319,7 @@ Decision coordinate(CoordinatorContext& ctx) {
   auto extend_main = [&](const std::string& why) {
       ProbeResult ext = run_main_search(ctx.actual, ctx.board, ctx.budget, Phase::COMPARE, &log, {}, 1, "extension");
       log.set("extension_depth", std::to_string(ext.depth));
+      Own.extension = ext;
       std::string how;
       if (ext.status == ProbeResult::OK && ext.finalMove != MOVE_NONE
           && ext.depth >= ctx.main.depth && legal.contains(ext.finalMove)
@@ -1258,6 +1327,7 @@ Decision coordinate(CoordinatorContext& ctx) {
       {
           d.move = ext.finalMove;
           log.set("extension_used", "1");
+          Own.extensionUsed = true;
       }
       return finish(d, why);
   };
@@ -1457,6 +1527,7 @@ Decision coordinate(CoordinatorContext& ctx) {
       // and everything the arrival worlds left over.
       ProbeResult cmp = run_main_search(ctx.actual, ctx.board, ctx.budget, Phase::COMPARE, &log, sm, sm.size(), "compare");
       log.set("common_depth", std::to_string(cmp.depth));
+      Own.compare = cmp;
       if (cmp.status == ProbeResult::OK && cmp.depth > 0)
           for (const auto& line : cmp.lines)
               if (line.second != -VALUE_INFINITE)
@@ -1680,6 +1751,7 @@ Decision coordinate(CoordinatorContext& ctx) {
       sm.push_back(c.move);
   ProbeResult cmp = run_main_search(ctx.actual, ctx.board, ctx.budget, Phase::COMPARE, &log, sm, sm.size(), "compare");
   log.set("common_depth", std::to_string(cmp.depth));
+  Own.compare = cmp;
   for (auto& c : cands)
       for (const auto& line : cmp.lines)
           if (line.first == c.move && line.second != -VALUE_INFINITE)
@@ -1858,6 +1930,7 @@ Decision draw_policy(CoordinatorContext& ctx, Decision d) {
   ctx.log.set("draw_drawing", std::to_string(draws.size()));
   ctx.log.set("draw_allowing", std::to_string(allows.size()));
   std::string action = "none";
+  ProbeResult avoidSearch;                     // for decision_line only
 
   if (avoid && notLosing && !required && (moveDraws || moveAllows))
   {
@@ -1882,6 +1955,7 @@ Decision draw_policy(CoordinatorContext& ctx, Decision d) {
           // The root order carries no scores below the first move, so the
           // best non-drawing move is found by a root search of the safe set.
           ProbeResult r = run_main_search(ctx.actual, X, ctx.budget, Phase::RESERVE, &ctx.log, safe, 1, "avoid_draw");
+          avoidSearch = r;
           if (r.status == ProbeResult::OK && r.finalMove != MOVE_NONE && has(safe, r.finalMove) && r.depth > 0)
           {
               pick = r.finalMove, source = "search";
@@ -1942,7 +2016,8 @@ Decision draw_policy(CoordinatorContext& ctx, Decision d) {
   if (action == "avoid_draw" || action == "seek_draw")
   {
       ctx.log.set("coord_reason", action);
-      sync_cout << "info string hb_coord {\"reason\":" << json_str(action) << ",\"draw\":" << js.str() << "}" << sync_endl;
+      const std::string line = decision_line(ctx, d.move, &avoidSearch, "avoid_draw");
+      sync_cout << "info string hb_coord {\"reason\":" << json_str(action) << ",\"draw\":" << js.str() << line << "}" << sync_endl;
   }
   return d;
 }

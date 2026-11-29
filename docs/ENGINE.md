@@ -455,6 +455,16 @@ Each step prints what it found as an `info string` line of JSON:
 | `hb_draw` | drawing moves and what the draw policy did |
 | `hb_summary` | one line per decision |
 
+When the seat plays a move, `hb_coord` also carries `decision_line`: the
+move's score (`cp`, or `mate`, from our side, feed prices included), the
+completed depth and the line, taken from the search that had that move as its
+best root move on the board as it stands (`source` names it: `main`,
+`extension`, `compare`, `safety` or `avoid_draw`). The arrival worlds'
+searches never supply it, because they score pieces that have not arrived.
+It is left out when no such search had the move as its best root move. When
+the draw policy changes the move it prints a second `hb_coord` line; the
+last one names the move played.
+
 ## Where it is in the code
 
 All under `engine/src/`.
