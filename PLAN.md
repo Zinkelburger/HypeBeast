@@ -23,8 +23,10 @@ Matches, the option on against the same build with it off, 100 games each:
 | 1M | bench-v1 | 55-45 | 15-10 |
 | all | | 283-213-4 (57.0%) | 81-45 (p 0.002) |
 
-Limit 3000 cp: 54-43-3. Limit 700 cp: 51-48-1. All of it is self-play
-against one base; no match against another engine was played.
+Limit 3000 cp: 54-43-3. Limit 700 cp: 51-48-1. The release build, v1.1.3
+against v1.1.2, after the tag: 56-41-3 and 59-40-1, together 115-81-4
+(58.5%), decisive pairs 33-15 (p 0.013). All of it is self-play; no match
+against another engine was played.
 
 **The exposure change of 2026-11-21 is measured**: main (059d54d) against
 v1.1.2 scored 49-51 and 50-50, with 99 of 100 pairs split. Neutral.

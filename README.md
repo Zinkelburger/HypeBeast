@@ -72,6 +72,7 @@ the search took) and are small. Treat them as screens.
 | v6's change (castling earns no feed price) against v5, 100 held-out games, 500k nodes | 61–38–1, Elo +81 (95% +12 to +151) |
 | v7 (holds on) against v6, 32 games, 500k nodes: a check that nothing breaks, too small to measure | 17–15, no game ended on the clock |
 | v8's change (team winning chances) against v7, 500 games at 250k, 500k and 1M nodes | 283–213–4, 57.0%, Elo +49 (95% about +19 to +80) |
+| Release v1.1.3 (v8) against release v1.1.2, 200 games, 500k nodes | 115–81–4, 58.5%, decisive pairs 33–15 (p 0.013) |
 
 ## Download and run
 
