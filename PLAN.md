@@ -2,6 +2,38 @@
 
 Revision 7 — 2026-11-06. Replaces revision 6 and its phase ordering.
 
+## Revision 13 (engine v8, 2026-11-30): winning chances are the team's
+
+Where this section and the text below disagree, this section wins.
+
+**`HBTeamWin` is on.** A winning chance is taken from our board's score plus
+`B`, the score of the forecast's best partner-board line for our team, held
+within ±1500 cp (`HBTeamClamp`), in the chance mix (`+B` at our nodes, `-B`
+at our opponent's) and in the worlds choice. `docs/ENGINE.md` has the
+formula and an example.
+
+Matches, the option on against the same build with it off, 100 games each:
+
+| Nodes | Openings | Games | Decisive pairs |
+|---|---|---|---|
+| 500k | bench-v1 | 55-42-3 | 16-8 |
+| 500k | bench-v1-repeat | 59-40-1 | 17-8 |
+| 250k | bench-v1 | 59-41 | 20-11 |
+| 250k | bench-v1-repeat | 55-45 | 13-8 |
+| 1M | bench-v1 | 55-45 | 15-10 |
+| all | | 283-213-4 (57.0%) | 81-45 (p 0.002) |
+
+Limit 3000 cp: 54-43-3. Limit 700 cp: 51-48-1. All of it is self-play
+against one base; no match against another engine was played.
+
+**The exposure change of 2026-11-21 is measured**: main (059d54d) against
+v1.1.2 scored 49-51 and 50-50, with 99 of 100 pairs split. Neutral.
+
+**Measured and not adopted the same night**: the trade check (38-62), the
+guard on the exposure veto (50-50), a warm hash table (no depth gain), and
+option values for the feed tie-break, the win scale and the opponent's
+arrival trust. `docs/REJECTED.md` has each result and the three patches.
+
 ## Revision 12 (engine v7, 2026-11-17): holds on, four ideas removed, fewer listed options
 
 Where this section and the text below disagree, this section wins.

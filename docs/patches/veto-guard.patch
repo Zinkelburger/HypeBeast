@@ -1,0 +1,380 @@
+diff --git a/docs/OPTIONS.md b/docs/OPTIONS.md
+index 3a102b4..c96e050 100644
+--- a/docs/OPTIONS.md
++++ b/docs/OPTIONS.md
+@@ -87,6 +87,8 @@ Built and correct as far as tested, but with no measured gain. Not decided.
+ | `HBFeedEpFix` | false | quiescence prices en passant as a pawn capture | 53-47 against off |
+ | `HBFeedTieBreak`, `HBFeedTieMargin` | 0, 80 | among near-equal moves, prefer the one that feeds the cheaper piece | no finished match |
+ | `HBChanceAspiration` | false | root window as wide as the last swing of the value | no finished match |
++| `HBExposureVeto` | true | false: the exposure tiers are computed and logged but never replace the move, bar a candidate or stall | no finished match |
++| `HBVetoGuard` | false | the exposure rule stands down when the partner board probes as lost; a replacement needs its own search score that is not a forced mate against us (`veto_guard` in hb_coord says what it changed) | no finished match |
+ | `HBChanceTable` | (empty) | debug: inject the arrival table, e.g. `+N=90/90,-Q=0/80` | |
+ 
+ ## Removed
+diff --git a/engine/src/hb_coordinator.cpp b/engine/src/hb_coordinator.cpp
+index b75454d..8abafee 100644
+--- a/engine/src/hb_coordinator.cpp
++++ b/engine/src/hb_coordinator.cpp
+@@ -114,6 +114,7 @@ struct Candidate {
+   double E = 0;                          // v4: weighted winning chances over the worlds
+   int Sraw = 0;                          // S before the +-FiniteCap clip (HBFeedTieBreak)
+   int mate = 0;                          // +1 / -1: the comparison search found a mate for / against us
++  bool lMated = false;                   // HBVetoGuard: L came from a forced mate against us
+   int tier = 0;                          // SAFE, SOFT or CERTAIN
+   bool probeFatal = false;               // a probe scored an enemy arrival as mate
+   std::string exposure;
+@@ -866,11 +867,25 @@ Decision coordinate(CoordinatorContext& ctx) {
+   DecisionLog& log = ctx.log;
+   std::ostringstream js;                      // hb_coord report
+   Own = OwnSearches();
++  // HBExposureVeto / HBVetoGuard (experiments). tiersAct: the exposure tiers
++  // may replace the move, bar a candidate and stall this go. Guard rule 1: the
++  // partner board probes as lost, the test that zeroes the feed prices to the
++  // diagonal seat (prepare_feed_prices); then the rule stands down.
++  const bool vetoOn = bool(Options["HBExposureVeto"]);
++  const bool guardOn = vetoOn && bool(Options["HBVetoGuard"]);
++  const bool guardLost = guardOn && HaveQ0 && PartnerQ0 <= -Coef::FiniteCap;
++  const bool tiersAct = vetoOn && !guardLost;
++  std::string guardNote;                      // ,"veto_guard": what the guard changed
++  auto guard_note = [&](const std::string& s) {
++      if (guardNote.empty())
++          guardNote = s;
++  };
+   auto finish = [&](Decision dec, const std::string& why) {
+       dec.reason = why;
+       log.set("coord_reason", why);
+       const std::string line = dec.pass ? "" : decision_line(ctx, dec.move);
+-      sync_cout << "info string hb_coord {\"reason\":" << json_str(why) << js.str() << line << "}" << sync_endl;
++      const std::string gn = guardNote.empty() ? "" : ",\"veto_guard\":" + json_str(guardNote);
++      sync_cout << "info string hb_coord {\"reason\":" << json_str(why) << js.str() << gn << line << "}" << sync_endl;
+       return dec;
+   };
+ 
+@@ -1044,8 +1059,13 @@ Decision coordinate(CoordinatorContext& ctx) {
+       std::string how;
+       if (exposure_tier(ctx, work, M, how) == CERTAIN && stall_ok(ctx))
+       {
+-          log.set("veto", how);
+-          return finish(stall(), "stall_deny");
++          if (tiersAct)
++          {
++              log.set("veto", how);
++              return finish(stall(), "stall_deny");
++          }
++          if (guardLost)
++              guard_note("partner_lost: no stall_deny");
+       }
+       std::string why;
+       if (hold_mated(why) && !(pbOnTurnIsPartner && TeamState::captured_type(root, M) != NO_PIECE_TYPE
+@@ -1246,6 +1266,15 @@ Decision coordinate(CoordinatorContext& ctx) {
+       }
+       log.set("safety_scanned", std::to_string(scanned));
+       log.set("safety_found", std::to_string(safe.size() + soft.size()));
++      // With the rule standing down the scan is only logged (it searches
++      // nothing): there is no veto to find a move for.
++      if (!tiersAct)
++      {
++          if (guardLost && (!safe.empty() || !soft.empty()))
++              guard_note("partner_lost: no safety search, " + std::to_string(safe.size() + soft.size())
++                         + " safer moves for " + cands[0].uci);
++          safe.clear(), soft.clear();
++      }
+       const std::vector<Move>& pool = safe.empty() ? soft : safe;
+       if (!pool.empty())
+       {
+@@ -1260,6 +1289,57 @@ Decision coordinate(CoordinatorContext& ctx) {
+       }
+   }
+ 
++  // HBVetoGuard rule 2: a replacement needs a search score of its own on the
++  // board as it stands (the comparison search, the main search or the safety
++  // search; when it has none it is searched here with the safety search's
++  // share of the comparison budget), and that score is not a forced mate
++  // against us. Scores are looked up once per move.
++  struct GuardScore { bool scored = false, mated = false; int cp = 0; std::string src; };
++  std::map<Move, GuardScore> guardScores;
++  std::string guardSteps;                     // what rule 2 looked at, for the note
++  bool guardRule2 = false;                    // alternative() applies rule 2
++  auto exact_score = [](const ProbeResult& r, Move m, Value& v) {
++      if (!r.usable_exact())
++          return false;
++      for (const auto& line : r.lines)
++          if (line.first == m && line.second != -VALUE_INFINITE)
++          {
++              v = line.second;
++              return true;
++          }
++      if (r.move != m || r.score == VALUE_NONE)
++          return false;
++      v = r.score;
++      return true;
++  };
++  auto guard_score = [&](const Candidate& c) -> GuardScore {
++      auto it = guardScores.find(c.move);
++      if (it != guardScores.end())
++          return it->second;
++      GuardScore g;
++      Value v = VALUE_NONE;
++      if (c.hasL)
++          g.scored = true, g.mated = c.lMated, g.cp = c.L, g.src = "compare";
++      else if (exact_score(Own.safety, c.move, v))
++          g.src = "safety";
++      else if (exact_score(ctx.main, c.move, v))
++          g.src = "main";
++      else
++      {
++          ProbeResult r = run_main_search(ctx.actual, ctx.board, ctx.budget, Phase::COMPARE, &log,
++                                          {c.move}, 1, "veto_guard", 0.4);
++          if (exact_score(r, c.move, v))
++              g.src = "searched";
++          else
++              g.src = r.status == ProbeResult::NO_BUDGET ? "no_budget" : "unfinished";
++      }
++      if (v != VALUE_NONE)
++          g.scored = true, g.mated = v <= VALUE_MATED_IN_MAX_PLY, g.cp = to_cp(v);
++      guardSteps += (guardSteps.empty() ? "" : ", ") + c.uci + " " + g.src
++                  + (g.scored ? (g.mated ? " mated" : " " + std::to_string(g.cp)) : "");
++      return guardScores[c.move] = g;
++  };
++
+   // Best alternative no worse than maxTier: by S when every candidate is
+   // scored, otherwise the first in candidate order.
+   auto alternative = [&](bool byS, int maxTier, int minL) -> const Candidate* {
+@@ -1267,8 +1347,16 @@ Decision coordinate(CoordinatorContext& ctx) {
+       for (size_t i = 1; i < cands.size(); ++i)
+       {
+           const Candidate& c = cands[i];
++          if (!byS && best)
++              break;                          // the first one stands (rule 2 searches no further)
+           if (c.tier > maxTier || (byS && (!c.hasL || c.L < minL)))
+               continue;
++          if (guardRule2)
++          {
++              GuardScore g = guard_score(c);
++              if (!g.scored || g.mated)
++                  continue;
++          }
+           if (!best)
+               best = &c;
+           else if (byS && (c.S > best->S || (c.S == best->S && c.uci < best->uci)))
+@@ -1276,43 +1364,77 @@ Decision coordinate(CoordinatorContext& ctx) {
+       }
+       return best;
+   };
+-  // Replace or stall an exposed main choice. Returns the reason, empty if it stands.
+-  auto resolve_tier = [&](bool byS, Decision& dec) -> std::string {
++  // What the tier rule does with an exposed main choice, without doing it.
++  struct TierPlan { std::string why; const Candidate* alt = nullptr; bool noSafe = false; };
++  auto plan_tier = [&](bool byS) -> TierPlan {
+       const Candidate& mc = cands[0];
+-      auto play = [&](const Candidate* a) {
+-          dec.move = a->move;
+-          log.set("override", "1");
+-          log.set("override_source", a->source);
+-          log.set("veto", mc.exposure);
+-      };
++      TierPlan p;
+       if (mc.tier == SOFT)
+       {
+-          const Candidate* a = byS ? alternative(true, SAFE, mc.L - Coef::SoftSwitchBound) : nullptr;
+-          if (!a)
+-              return "";
+-          play(a);
+-          return "soft_switch";
++          p.alt = byS ? alternative(true, SAFE, mc.L - Coef::SoftSwitchBound) : nullptr;
++          if (p.alt)
++              p.why = "soft_switch";
++          return p;
+       }
+       if (mc.tier != CERTAIN)
+-          return "";
++          return p;
+       const int notMated = -Coef::FiniteCap + 1;
+       const Candidate* a = alternative(byS, SAFE, notMated);
+       if (!a)
+           a = alternative(byS, SOFT, notMated);
+       bool poor = a && byS && a->L < mc.L - Coef::SoftSwitchBound;
+       if ((!a || poor) && stall_ok(ctx))
++          p.why = "stall_deny";
++      else if (!a)
++          p.noSafe = true;
++      else
++          p.why = "exposure_veto", p.alt = a;
++      return p;
++  };
++  auto describe = [](const TierPlan& p) {
++      return p.why.empty() ? std::string(p.noSafe ? "kept (no safe candidate)" : "kept")
++                           : p.why + (p.alt ? " " + p.alt->uci : "");
++  };
++  // Replace or stall an exposed main choice. Returns the reason, empty if it stands.
++  auto resolve_tier = [&](bool byS, Decision& dec) -> std::string {
++      const Candidate& mc = cands[0];
++      if (!tiersAct)
++      {
++          // Standing down: what the rule would do is logged, not done.
++          TierPlan p = plan_tier(byS);
++          if (guardLost && !p.why.empty())
++              guard_note("partner_lost: kept " + mc.uci + ", not " + describe(p));
++          if (p.noSafe)
++              log.set("veto", "no_safe_candidate");
++          return "";
++      }
++      TierPlan p = plan_tier(byS);
++      if (guardOn && p.alt)
+       {
++          guardRule2 = true;
++          TierPlan g = plan_tier(byS);
++          guardRule2 = false;
++          if (g.why != p.why || g.alt != p.alt)
++              guard_note("replacement: " + describe(p) + " -> " + describe(g) + " [" + guardSteps + "]");
++          p = g;
++      }
++      if (p.alt)
++      {
++          dec.move = p.alt->move;
++          log.set("override", "1");
++          log.set("override_source", p.alt->source);
+           log.set("veto", mc.exposure);
+-          dec = stall();
+-          return "stall_deny";
++          return p.why;
+       }
+-      if (!a)
++      if (p.why == "stall_deny")
+       {
+-          log.set("veto", "no_safe_candidate");
+-          return "";
++          log.set("veto", mc.exposure);
++          dec = stall();
++          return p.why;
+       }
+-      play(a);
+-      return "exposure_veto";
++      if (p.noSafe)
++          log.set("veto", "no_safe_candidate");
++      return "";
+   };
+ 
+   // ---- final use of the remaining budget
+@@ -1323,8 +1445,10 @@ Decision coordinate(CoordinatorContext& ctx) {
+       std::string how;
+       if (ext.status == ProbeResult::OK && ext.finalMove != MOVE_NONE
+           && ext.depth >= ctx.main.depth && legal.contains(ext.finalMove)
+-          && (ext.finalMove == M || exposure_tier(ctx, work, ext.finalMove, how) <= cands[0].tier))
++          && (ext.finalMove == M || !tiersAct || exposure_tier(ctx, work, ext.finalMove, how) <= cands[0].tier))
+       {
++          if (guardLost && ext.finalMove != M && exposure_tier(ctx, work, ext.finalMove, how) > cands[0].tier)
++              guard_note("partner_lost: extension move " + UCI::move(root, ext.finalMove) + " used though more exposed");
+           d.move = ext.finalMove;
+           log.set("extension_used", "1");
+           Own.extensionUsed = true;
+@@ -1412,6 +1536,31 @@ Decision coordinate(CoordinatorContext& ctx) {
+       return finish(d, "feed_tiebreak");
+   };
+ 
++  // The best other candidate scored at the common depth; with the tiers
++  // acting, none more exposed than the main choice.
++  auto best_other = [&](bool tiers) -> const Candidate* {
++      const Candidate* best = nullptr;
++      for (size_t i = 1; i < cands.size(); ++i)
++      {
++          const Candidate& c = cands[i];
++          if (!c.hasL || (tiers && c.tier > cands[0].tier))
++              continue;                      // unscored at the common depth, or more exposed: ineligible
++          if (!best || c.S > best->S || (c.S == best->S && c.uci < best->uci))
++              best = &c;
++      }
++      return best;
++  };
++  // Guard rule 1: did standing down change the switch?
++  auto note_switch = [&](const Candidate* best, bool sw, int margin, bool scored, const char* what) {
++      if (!guardLost)
++          return;
++      const Candidate* would = best_other(true);
++      const bool wsw = scored && would && would->S >= cands[0].S + margin;
++      if (sw != wsw || (sw && best != would))
++          guard_note(std::string("partner_lost: ") + what + " " + (sw ? best->uci : "none")
++                     + ", not " + (wsw ? would->uci : "none"));
++  };
++
+   // ---- v4: one search of our board per forecast world, then the move with
+   // the best probability-weighted winning chances
+   if (WorldsOn)
+@@ -1536,7 +1685,8 @@ Decision coordinate(CoordinatorContext& ctx) {
+       runs[0].scored = runs[0].value.size() == sm.size();
+       for (auto& c : cands)
+           if (runs[0].value.count(c.move))
+-              c.hasL = true, c.L = std::clamp(runs[0].value[c.move], -Coef::FiniteCap, Coef::FiniteCap);
++              c.hasL = true, c.L = std::clamp(runs[0].value[c.move], -Coef::FiniteCap, Coef::FiniteCap),
++              c.lMated = runs[0].value[c.move] <= -90000;
+ 
+       // A world that could not be scored counts as "nothing arrives".
+       double pNone = runs[0].p;
+@@ -1600,16 +1750,10 @@ Decision coordinate(CoordinatorContext& ctx) {
+           if (!why.empty())
+               return finish(d, why);
+       }
+-      const Candidate* best = nullptr;
+-      for (size_t i = 1; i < cands.size(); ++i)
+-      {
+-          const Candidate& c = cands[i];
+-          if (!c.hasL || c.tier > cands[0].tier)
+-              continue;
+-          if (!best || c.S > best->S || (c.S == best->S && c.uci < best->uci))
+-              best = &c;
+-      }
+-      if (scoredWorlds && best && best->S >= cands[0].S + Coef::WorldSwitchMargin)
++      const Candidate* best = best_other(tiersAct);
++      const bool sw = scoredWorlds && best && best->S >= cands[0].S + Coef::WorldSwitchMargin;
++      note_switch(best, sw, Coef::WorldSwitchMargin, scoredWorlds, "world_switch");
++      if (sw)
+       {
+           d.move = best->move;
+           log.set("override", "1");
+@@ -1758,6 +1902,7 @@ Decision coordinate(CoordinatorContext& ctx) {
+           {
+               c.hasL = true, c.L = finite_cp(line.second);
+               c.mate = line.second >= VALUE_MATE_IN_MAX_PLY ? 1 : line.second <= VALUE_MATED_IN_MAX_PLY ? -1 : 0;
++              c.lMated = c.mate < 0;
+           }
+   for (auto& c : cands)
+   {
+@@ -1782,16 +1927,10 @@ Decision coordinate(CoordinatorContext& ctx) {
+   }
+ 
+   // ---- S rule: replace the main choice only by at least 20 cp
+-  const Candidate* best = nullptr;
+-  for (size_t i = 1; i < cands.size(); ++i)
+-  {
+-      const Candidate& c = cands[i];
+-      if (!c.hasL || c.tier > cands[0].tier)
+-          continue;                      // unscored at the common depth, or more exposed: ineligible
+-      if (!best || c.S > best->S || (c.S == best->S && c.uci < best->uci))
+-          best = &c;
+-  }
+-  if (best && best->S >= cands[0].S + Coef::SwitchMargin)
++  const Candidate* best = best_other(tiersAct);
++  const bool sw = best && best->S >= cands[0].S + Coef::SwitchMargin;
++  note_switch(best, sw, Coef::SwitchMargin, true, "override");
++  if (sw)
+   {
+       d.move = best->move;
+       log.set("override", "1");
+diff --git a/engine/src/ucioption.cpp b/engine/src/ucioption.cpp
+index 762f5b5..70c24a3 100644
+--- a/engine/src/ucioption.cpp
++++ b/engine/src/ucioption.cpp
+@@ -280,6 +280,13 @@ void init(OptionsMap& o) {
+   o["HBHoldFreePlies"]       << Option(2, 0, 20);
+   o["HBFeedTieBreak"]        << Option(0, 0, 200);
+   o["HBFeedTieMargin"]       << Option(80, 0, 2000);
++  // Exposure rule experiments. HBExposureVeto=false: the exposure tiers are
++  // computed and logged, but never replace the move, bar a candidate or stall.
++  // HBVetoGuard: the rule stands down for a go when the partner board probes
++  // as lost, and a replacement needs a search score of its own that is not a
++  // forced mate against us.
++  o["HBExposureVeto"]        << Option(true);
++  o["HBVetoGuard"]           << Option(false);
+   o["HBFeedCastleFix"]       << Option(true);            // castling earns no feed price (false: the v5 rule, credited as taking our own rook)
+   o["HBFeedEpFix"]          << Option(false);           // quiescence prices en passant as a pawn capture (false: as nothing)
+   o["HBChanceCondition"]     << Option(false);           // after a chance not taken, a later one uses P(arrived | not before)

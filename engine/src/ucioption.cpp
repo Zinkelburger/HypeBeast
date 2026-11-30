@@ -284,6 +284,9 @@ void init(OptionsMap& o) {
   o["HBFeedEpFix"]          << Option(false);           // quiescence prices en passant as a pawn capture (false: as nothing)
   o["HBChanceCondition"]     << Option(false);           // after a chance not taken, a later one uses P(arrived | not before)
   o["HBChanceHold"]          << Option(false);           // an arrival goes to the real pocket: dropped now or held (implies the conditioning)
+  o["HBTeamWin"]             << Option(true);            // v8: winning chances are team chances: our score plus the partner board's (forecast)
+  o["HBTeamChance"]          << Option(true);            // with HBTeamWin: the chance mix in the search uses team chances too
+  o["HBTeamClamp"]           << Option(1500, 0, 5000);   // cp: |partner-board score| cap for HBTeamWin (a forced mate there is the cap)
   o["HBChancePlies"]         << Option(4, 1, 8);         // search plies 1..N where arrivals can be dropped
   o["HBChanceMinP"]          << Option(5, 0, 100);       // %: rarer types are ignored
   o["HBChanceMaxCands"]      << Option(12, 1, 64);       // candidate drop squares per type and node
@@ -307,7 +310,8 @@ namespace {
 // docs/OPTIONS.md describes them all.
 bool listed(const std::string& name) {
   static const char* const Public[] = { "HBFeedPrices", "HBStall", "HBWorlds", "HBChance", "HBAvoidDraw",
-                                        "HBSeekDraw", "HBFeedCastleFix", "HBHoldWhenMated", "HBHoldPartnerMate" };
+                                        "HBSeekDraw", "HBFeedCastleFix", "HBHoldWhenMated", "HBHoldPartnerMate",
+                                        "HBTeamWin" };
   if (name.compare(0, 2, "HB") != 0)
       return true;
   for (const char* p : Public)

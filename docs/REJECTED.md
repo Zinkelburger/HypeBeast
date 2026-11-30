@@ -202,6 +202,37 @@ Feed prices also feed the piece-value report (`hb_values`) that the website
 shows, so taking them out of the search is a separate step from dropping the
 probes.
 
+## Night of 2026-11-30: one gain, the rest
+
+Twenty-three matches, each 100 games (50 pairs) at 500k nodes unless said, on
+`bench-v1` or `bench-v1-repeat`, an option on against the same build with it
+off. The one gain is `HBTeamWin`, now on (v8, `docs/ENGINE.md`). The three
+builds below were not merged; their patches apply to commit 059d54d and give
+that commit's output with their options at the default.
+
+| Idea | Where | Result | Verdict |
+|---|---|---|---|
+| Trade check: at the root, re-price each candidate's first trade by searching the partner board with those pieces in hand, and switch on a 50 cp lead | `docs/patches/trade-check.patch`, `HBTradeCheck` | 38-62, decisive pairs 10-22 (p 0.050). With the switch margin at 1000 cp, so that the budget is taken and almost nothing switched: 55-45 | worse; the switches lose, not the budget |
+| Guard on the exposure veto: do nothing when the partner is already lost; the replacement needs a real score and must not be mated | `docs/patches/veto-guard.patch`, `HBVetoGuard` | 50-50, all 50 pairs split | no effect |
+| Exposure veto off | same patch, `HBExposureVeto=false` | 46-54, decisive pairs 0-4 | the veto earns a little; kept |
+| Warm hash: keep the main table between moves, old entries give only their move | `docs/patches/warm-hash.patch` | +0.02 ply at equal nodes on logged positions; no match | no gain |
+| `HBFeedTieBreak=30` | in the engine | 59-41, then 43-56-1; together 102-97-1 | noise |
+| `HBTeamWin` with `HBFeedTieBreak=30` | in the engine | 58-41-1 and 54-46: what `HBTeamWin` scores alone | no gain |
+| `HBWinScale` 2000 and 1200 | in the engine | 2000: 53-47 and 54-45-1, decisive pairs 24-16 (p 0.27); with `HBTeamWin` 55-44-1, no better than `HBTeamWin` alone. 1200: 45-55 | not decided; 1000 stays |
+| `HBChanceTrustThem0=65` | in the engine | 48-51-1 | no gain |
+| `HBFeedPrices=false` | in the engine | 50-50, decisive pairs 9-9, for the second time | still no measured gain from feed prices |
+
+Two things to remember from the night. A 59-41 match on 100 games was undone
+by its repeat, so a lead is nothing until the second set of openings agrees.
+And the engine's choice of move is sensitive: 1% fewer nodes changes one best
+move in five, so a count of "moves changed" between two builds says little.
+
+An autopsy of the 200 games of main against v1.1.2 found that 36 of the 102
+losing teams lost through a piece one partner fed the other board, and that
+in 39 of 43 such moves the feed price was under half of what the piece then
+cost. Eight times the nodes found a move 150 cp better in 17 of 77 losing
+moves.
+
 ## Never merged
 
 - **Pawn-drop danger in the evaluation** (branch `pawn-danger`). Its measure
@@ -210,7 +241,8 @@ probes.
 - **Chance without the worlds.** The chance search alone, without v4's choice
   over weighted worlds at the root: 14-26 against base (logs/chance-noworlds-n500k).
   It gives up v4's gain; the two are used together.
-- **`HBChanceTrustThem0` 65 instead of 50.** Stopped at 17-17 after 34 games.
+- **`HBChanceTrustThem0` 65 instead of 50.** Stopped at 17-17 after 34 games;
+  48-51-1 over 100 on 2026-11-30.
 
 ## Explored on logs and positions, not built (2026-11-20)
 
@@ -241,5 +273,5 @@ probes.
 ## Still in the engine, off, not decided
 
 Kept for now; see `docs/OPTIONS.md`. Inside the noise at 100 games each: `HBChanceCondition` (52-47-1), `HBChanceHold` (49-51),
-`HBFeedEpFix` (53-47). `HBFeedTieBreak` and `HBChanceAspiration` have no
-finished match on record.
+`HBFeedEpFix` (53-47), `HBFeedTieBreak` at 30 (102-97-1 over 200).
+`HBChanceAspiration` has no finished match on record.

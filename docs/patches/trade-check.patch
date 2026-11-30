@@ -1,0 +1,351 @@
+diff --git a/engine/src/hb_coordinator.cpp b/engine/src/hb_coordinator.cpp
+index b75454d..90d2eaa 100644
+--- a/engine/src/hb_coordinator.cpp
++++ b/engine/src/hb_coordinator.cpp
+@@ -451,6 +451,7 @@ int partner_mate_moves() {
+ bool HaveQ0 = false;
+ int  PartnerQ0 = 0;
+ int  TheirsCp[PIECE_TYPE_NB] = {};
++int  OursCp[PIECE_TYPE_NB] = {};     // HBTradeCheck: the prices of pieces handed to our partner (cp)
+ 
+ // Can the opponent's partner, holding `fed`, drop it on Y for an immediate
+ // team mate (joint referee)? Their side must be on move on Y.
+@@ -629,6 +630,69 @@ bool delivery_wins(const CoordinatorContext& ctx, TeamState& work, Move m) {
+   return wins;
+ }
+ 
++// HBTradeCheck: the first trade of a candidate line, as pieces in hand on the
++// partner board. A promoted piece counts as a pawn (captured_type).
++struct TradePackage {
++  PieceType ours = NO_PIECE_TYPE;     // what our move captures: goes to our partner
++  PieceType theirs = NO_PIECE_TYPE;   // what the reply captures: goes to the diagonal seat
++  std::string source;                 // the search whose line gave the reply, or "lva"
++  bool empty() const { return ours == NO_PIECE_TYPE && theirs == NO_PIECE_TYPE; }
++  std::string key() const {
++      if (empty())
++          return "none";
++      std::string k;
++      if (ours != NO_PIECE_TYPE)   k += std::string("+") + type_char(ours);
++      if (theirs != NO_PIECE_TYPE) k += std::string("-") + type_char(theirs);
++      return k;
++  }
++};
++
++/// m's own capture, and the capture made by the reply. The reply is the
++/// second move of the first of `lines` (each starting with m, deepest first)
++/// whose second move is legal on our board as it stands after m: as in
++/// decision_line, a line stops before a move that is not (a virtual drop of
++/// the chance search). Without such a line, the reply is the opponent's
++/// capture on m's destination square with its least valuable attacker, if
++/// one is legal. Castling captures nothing and gets no fallback reply.
++TradePackage trade_package(TeamState& work, int X, Move m,
++                           const std::vector<std::pair<std::string, const std::vector<Move>*>>& lines) {
++  TradePackage p;
++  p.ours = TeamState::captured_type(work.pos(X), m);
++  TeamUndo u = work.play_undoable(X, m);
++  const Position& after = work.pos(X);
++  bool replied = false;
++  for (const auto& [source, line] : lines)
++  {
++      const Move r = (*line)[1];
++      if (after.pseudo_legal(r) && after.legal(r))
++      {
++          p.source = source;
++          p.theirs = TeamState::captured_type(after, r);
++          replied = true;
++          break;
++      }
++  }
++  if (!replied && type_of(m) != CASTLING)
++  {
++      p.source = "lva";
++      int least = 0;
++      for (const auto& r : MoveList<LEGAL>(after))
++      {
++          if (type_of(r) == DROP || to_sq(r) != to_sq(m))
++              continue;
++          const PieceType t = TeamState::captured_type(after, r);
++          if (t == NO_PIECE_TYPE)
++              continue;
++          const PieceType mover = type_of(after.moved_piece(r));
++          const int v = mover == KING ? 1000000 : int(PieceValue[MG][mover]);
++          if (p.theirs == NO_PIECE_TYPE || v < least)
++              p.theirs = t, least = v;
++      }
++  }
++  work.undo(u);
++  return p;
++}
++
+ } // namespace
+ 
+ 
+@@ -701,6 +765,7 @@ void prepare_feed_prices(CoordinatorContext& ctx) {
+   PricesOn = false;
+   HaveQ0 = false;
+   std::fill(TheirsCp, TheirsCp + PIECE_TYPE_NB, 0);
++  std::fill(OursCp, OursCp + PIECE_TYPE_NB, 0);
+   set_feed_prices_planned(false);
+   FeedCastleFix = bool(Options["HBFeedCastleFix"]);
+   FeedEpFix = bool(Options["HBFeedEpFix"]);
+@@ -772,6 +837,8 @@ void prepare_feed_prices(CoordinatorContext& ctx) {
+           FedGain[side ? ~ctx.us : ctx.us][t] = cp * PawnValueEg / 100;
+           if (side)
+               TheirsCp[t] = cp;
++          else
++              OursCp[t] = cp;
+           ps << (first ? "" : ",") << "\"" << type_char(t) << "\":" << cp;
+           first = false;
+       }
+@@ -1523,6 +1590,54 @@ Decision coordinate(CoordinatorContext& ctx) {
+           runs[i].scored = runs[i].value.size() == sm.size();
+       }
+ 
++      // HBTradeCheck: the comparison below takes all the budget left, so the
++      // trade step's share is reserved now, before its lines are known, when
++      // the candidates' first trades as known here differ (the main search's
++      // line for the main choice, the least valuable recapture otherwise).
++      // Not when the main choice is CERTAIN: the exposure rule decides then.
++      const bool trade = bool(Options["HBTradeCheck"]);
++      bool tradeReserved = false;
++      // Lines starting with m, from the searches decision_line reads (the
++      // arrival worlds never), deepest first; on equal depth main, compare, safety.
++      auto package_of = [&](Move m, const ProbeResult* compare) {
++          std::vector<std::tuple<int, int, std::string, const std::vector<Move>*>> found;
++          auto consider = [&](const char* tag, const ProbeResult& r, const std::vector<Move>& pv) {
++              if (pv.size() >= 2 && pv[0] == m)
++                  found.emplace_back(-int(r.depth), int(found.size()), tag, &pv);
++          };
++          if (ctx.main.usable_exact())
++              consider("main", ctx.main, ctx.main.pv);
++          if (compare && compare->status == ProbeResult::OK && compare->depth > 0)
++              for (const auto& pv : compare->linePvs)
++                  consider("compare", *compare, pv);
++          if (Own.safety.usable_exact())
++              consider("safety", Own.safety, Own.safety.pv);
++          std::sort(found.begin(), found.end());
++          std::vector<std::pair<std::string, const std::vector<Move>*>> lines;
++          for (const auto& f : found)
++              lines.emplace_back(std::get<2>(f), std::get<3>(f));
++          return trade_package(work, ctx.board, m, lines);
++      };
++      if (trade && cands[0].tier != CERTAIN)
++      {
++          std::set<std::string> keys;
++          std::ostringstream ts;
++          for (const auto& c : cands)
++          {
++              const std::string k = package_of(c.move, nullptr).key();
++              keys.insert(k);
++              ts << (ts.tellp() ? "," : "") << json_str(c.uci) << ":" << json_str(k);
++          }
++          if (keys.size() > 1)
++          {
++              ctx.budget.open_reserve(double(int(Options["HBTradeBudget"])) / 100.0);
++              tradeReserved = true;
++              log.set("trade_reserved", "1");
++              sync_cout << "info string hb_trade_reserve {\"percent\":" << int(Options["HBTradeBudget"])
++                        << ",\"provisional\":{" << ts.str() << "}}" << sync_endl;
++          }
++      }
++
+       // The no-arrival world on the main pool: warm table, real history,
+       // and everything the arrival worlds left over.
+       ProbeResult cmp = run_main_search(ctx.actual, ctx.board, ctx.budget, Phase::COMPARE, &log, sm, sm.size(), "compare");
+@@ -1609,14 +1724,175 @@ Decision coordinate(CoordinatorContext& ctx) {
+           if (!best || c.S > best->S || (c.S == best->S && c.uci < best->uci))
+               best = &c;
+       }
+-      if (scoredWorlds && best && best->S >= cands[0].S + Coef::WorldSwitchMargin)
++      const bool worldSwitch = scoredWorlds && best && best->S >= cands[0].S + Coef::WorldSwitchMargin;
++      if (worldSwitch)
+       {
+           d.move = best->move;
+           log.set("override", "1");
+           log.set("override_source", best->source);
+-          return tie_break(*best, "world_switch");
+       }
+-      return tie_break(cands[0], "kept_main");
++      const Candidate& chosen = worldSwitch ? *best : cands[0];
++      const std::string chosenWhy = worldSwitch ? "world_switch" : "kept_main";
++      if (!trade)
++          return tie_break(chosen, chosenWhy);
++
++      // ---- HBTradeCheck: T(m) = S(m) - Q + D over each candidate's first
++      // trade. S is the worlds step's score, Q the feed prices the search
++      // charged for those pieces, D what they change on the partner board in
++      // one search each (and one of the board unchanged), partner's view.
++      struct TradeRow {
++        const Candidate* c;
++        TradePackage pkg;
++        int Q = 0, D = 0, T = 0;
++        bool hasD = false;
++      };
++      std::vector<TradeRow> rows;
++      std::set<std::string> keys;
++      for (const auto& c : cands)
++          if (c.hasL)
++          {
++              TradeRow row{&c, package_of(c.move, &cmp)};
++              if (PricesOn)
++                  row.Q = (row.pkg.ours != NO_PIECE_TYPE ? OursCp[row.pkg.ours] : 0)
++                        - (row.pkg.theirs != NO_PIECE_TYPE ? TheirsCp[row.pkg.theirs] : 0);
++              keys.insert(row.pkg.key());
++              rows.push_back(row);
++          }
++      auto row_json = [&]() {
++          std::ostringstream rs;
++          rs << "[";
++          for (size_t i = 0; i < rows.size(); ++i)
++          {
++              const TradeRow& r = rows[i];
++              rs << (i ? "," : "") << "{\"move\":" << json_str(r.c->uci) << ",\"package\":" << json_str(r.pkg.key())
++                 << ",\"reply_from\":" << json_str(r.pkg.source) << ",\"tier\":" << r.c->tier
++                 << ",\"S\":" << r.c->S << ",\"Q\":" << r.Q
++                 << ",\"D\":" << (r.hasD ? std::to_string(r.D) : "null")
++                 << ",\"T\":" << (r.hasD ? std::to_string(r.T) : "null") << "}";
++          }
++          rs << "]";
++          return rs.str();
++      };
++      if (keys.size() <= 1 || !tradeReserved)
++      {
++          // Nothing to probe, or no budget kept for it: the go goes on as without the step.
++          if (keys.size() > 1 || tradeReserved)
++              sync_cout << "info string hb_trade {\"probes\":false,\"why\":"
++                        << json_str(keys.size() <= 1 ? "same_packages" : "not_reserved")
++                        << ",\"candidates\":" << row_json() << "}" << sync_endl;
++          return tie_break(chosen, chosenWhy);
++      }
++
++      // Distinct non-empty packages, those of the best-scoring candidates first, at most 3.
++      std::vector<const TradeRow*> byS;
++      for (const auto& r : rows)
++          byS.push_back(&r);
++      std::stable_sort(byS.begin(), byS.end(), [](const TradeRow* a, const TradeRow* b) {
++          return a->c->S != b->c->S ? a->c->S > b->c->S : a->c->uci < b->c->uci;
++      });
++      std::vector<TradePackage> probe;
++      for (const TradeRow* r : byS)
++      {
++          bool seen = false;
++          for (const auto& p : probe)
++              seen |= p.key() == r->pkg.key();
++          if (!r->pkg.empty() && !seen && probe.size() < 3)
++              probe.push_back(r->pkg);
++      }
++      const double share = double(int(Options["HBTradeBudget"])) / 100.0 / double(probe.size() + 1);
++      const int cap = int(Options["HBTradeCap"]);
++      uint64_t tradeNodes = 0;
++      auto run_partner = [&](const TradePackage* p) {
++          TeamState s;
++          s.assign_light(ctx.actual);
++          if (p && p->ours != NO_PIECE_TYPE)
++              s.add_to_pocket(pb, make_piece(partner, p->ours));
++          if (p && p->theirs != NO_PIECE_TYPE)
++              s.add_to_pocket(pb, make_piece(ctx.us, p->theirs));
++          ProbeRequest req;
++          req.fen = s.fen(pb);
++          req.phase = Phase::RESERVE;
++          req.clear = true;                    // each search starts alike
++          req.maxNodes = ctx.budget.share_nodes(share);
++          req.maxTimeMs = ctx.budget.share_ms(share);
++          req.tag = p ? "trade_" + p->key() : "trade_base";
++          ProbeResult r = ctx.worker.run(req, ctx.budget, &log);
++          tradeNodes += r.nodes;
++          return r;
++      };
++      // The partner board's value for our partner; a side with no legal move there is mated.
++      auto partner_value = [&](const ProbeResult& r, Value& v) {
++          if (r.status == ProbeResult::NO_LEGAL_MOVES)
++          {
++              v = pbStm == partner ? -VALUE_MATE : VALUE_MATE;
++              return true;
++          }
++          if (!r.usable_exact())
++              return false;
++          v = pbStm == partner ? r.score : -r.score;
++          return true;
++      };
++      auto is_mate = [](Value v) { return std::abs(v) >= VALUE_MATE_IN_MAX_PLY; };
++      auto value_json = [&](Value v) {
++          return is_mate(v) ? json_str(v > 0 ? "mate" : "mated") : std::to_string(to_cp(v));
++      };
++
++      Value vb = VALUE_NONE;
++      const bool baseOk = partner_value(run_partner(nullptr), vb);
++      const bool baseMate = baseOk && is_mate(vb);
++      std::ostringstream pj;                       // per probed package: its partner-board value
++      if (baseOk && !baseMate)
++          for (const auto& p : probe)
++          {
++              Value v;
++              if (!partner_value(run_partner(&p), v))
++              {
++                  pj << (pj.tellp() ? "," : "") << json_str(p.key()) << ":null";
++                  continue;
++              }
++              pj << (pj.tellp() ? "," : "") << json_str(p.key()) << ":" << value_json(v);
++              const int D = is_mate(v) ? (v > 0 ? cap : -cap) : std::clamp(to_cp(v) - to_cp(vb), -cap, cap);
++              for (auto& r : rows)
++                  if (r.pkg.key() == p.key())
++                      r.D = D, r.hasD = true;
++          }
++      for (auto& r : rows)
++      {
++          if (r.pkg.empty() || baseMate)
++              r.D = 0, r.hasD = baseOk;
++          if (r.hasD)
++              r.T = r.c->S - r.Q + r.D;
++      }
++
++      // The best T replaces the choice if it leads by HBTradeMargin, is not
++      // more exposed than the choice and is not a forced mate against us.
++      const TradeRow* top = nullptr;
++      const TradeRow* cur = nullptr;
++      for (const auto& r : rows)
++      {
++          if (r.c == &chosen)
++              cur = &r;
++          if (r.hasD && (!top || r.T > top->T || (r.T == top->T && r.c->uci < top->c->uci)))
++              top = &r;
++      }
++      const bool switched = baseOk && !baseMate && cur && cur->hasD && top && top != cur
++                         && top->T >= cur->T + int(Options["HBTradeMargin"])
++                         && top->c->tier <= chosen.tier
++                         && top->c->mate >= 0 && top->c->S > -Coef::FiniteCap;
++      log.set("trade_nodes", std::to_string(tradeNodes));
++      sync_cout << "info string hb_trade {\"probes\":true,\"baseline\":" << (baseOk ? value_json(vb) : "null")
++                << ",\"packages\":{" << pj.str() << "},\"candidates\":" << row_json()
++                << ",\"chosen\":" << json_str(chosen.uci) << ",\"chosen_reason\":" << json_str(chosenWhy)
++                << ",\"nodes\":" << tradeNodes << ",\"switched\":" << (switched ? "true" : "false") << "}" << sync_endl;
++      if (!switched)
++          return tie_break(chosen, chosenWhy);
++      js << ",\"trade_check\":{\"from\":" << json_str(chosen.uci) << ",\"to\":" << json_str(top->c->uci)
++         << ",\"T_from\":" << cur->T << ",\"T_to\":" << top->T << "}";
++      d.move = top->c->move;
++      log.set("trade_switch", "1");
++      log.set("override", d.move != M ? "1" : "0");
++      log.set("override_source", "trade_check");
++      return tie_break(*top->c, "trade_check");
+   }
+ 
+   // ---- simulated hands: one scenario per partner-board capture after m
+diff --git a/engine/src/ucioption.cpp b/engine/src/ucioption.cpp
+index 762f5b5..d2c9a84 100644
+--- a/engine/src/ucioption.cpp
++++ b/engine/src/ucioption.cpp
+@@ -289,6 +289,13 @@ void init(OptionsMap& o) {
+   o["HBChanceMaxCands"]      << Option(12, 1, 64);       // candidate drop squares per type and node
+   o["HBChanceMaxPerLine"]    << Option(1, 1, 4);         // virtual pieces per side on one line
+   o["HBChanceTable"]         << Option("");              // debug: inject the table, e.g. "+N=90/90,-Q=0/80"
++  // Experiment: at the root, after the worlds step, re-price each candidate's
++  // first trade (its own capture and the reply's) by one search of the
++  // partner board with those pieces in hand, and let that change the choice.
++  o["HBTradeCheck"]          << Option(false);
++  o["HBTradeBudget"]         << Option(8, 1, 30);        // %: of the go's budget, reserved when the step may run
++  o["HBTradeCap"]            << Option(1500, 0, 5000);   // cp: bound on what a package changes on the partner board
++  o["HBTradeMargin"]         << Option(50, 0, 1000);     // cp: lead needed to replace the worlds step's choice
+   o["Seat"]                  << Option("Awhite", {"Awhite", "Ablack", "Bwhite", "Bblack"});
+   o["Clocks"]                << Option("");
+   // Arena/HiveMind names and semantics: Team white = White on A + Black on B

@@ -1792,7 +1792,7 @@ moves_loop: // When in check, search starts from here
     Value v = search<NonPV>(pos, ss, T - 1, T, d, false);
     if (PvNode && v >= T && !Threads.stop.load(std::memory_order_relaxed))
     {
-        Value hi = C::threshold(p, vnoU, beta - 1);
+        Value hi = C::threshold(p, vnoU, beta - 1, C::team_offset(us));
         Value b = hi == VALUE_NONE ? VALUE_INFINITE : hi;
         ss->pv = pv;   // the arrived line's PV is not this node's
         pv[0] = MOVE_NONE;
@@ -1837,6 +1837,7 @@ moves_loop: // When in check, search starts from here
     double probs[5];
     int n = 0;
     const int side = us == C::T.root ? 0 : 1;
+    const int off = C::team_offset(us);   // HBTeamWin: team chances (0 off)
     for (PieceType pt : {QUEEN, ROOK, BISHOP, KNIGHT, PAWN})
     {
         double p = C::prob(us, ss->hbPly, pt, ss->hbSeen);
@@ -1855,9 +1856,9 @@ moves_loop: // When in check, search starts from here
     // Nothing to gain unless even a mating drop of the likeliest type would
     // lift the value above alpha (and above vno).
     Value target = std::max(alpha, vno);
-    if (C::mix(probs[0], VALUE_MATE, vno) <= target)
+    if (C::mix(probs[0], VALUE_MATE, vno, off) <= target)
         // HBChanceHold: a fail-soft value no lower than the node can be
-        return hold ? C::mix(probs[0], VALUE_MATE, vno) : vno;
+        return hold ? C::mix(probs[0], VALUE_MATE, vno, off) : vno;
 
     ++thisThread->hbChancePasses;
     const uint64_t nodes0 = thisThread->nodes.load(std::memory_order_relaxed);
@@ -1876,13 +1877,13 @@ moves_loop: // When in check, search starts from here
     {
         const PieceType pt = types[i];
         const double p = probs[i];
-        Value T = C::threshold(p, vno, target);
+        Value T = C::threshold(p, vno, target, off);
         if (T == VALUE_NONE)
         {
             // HBChanceHold: even an arrival that mates leaves the node at
             // most here (a fail-soft bound, never below the node's value)
             if (hold)
-                upper = std::max(upper, C::mix(p, VALUE_MATE, vno));
+                upper = std::max(upper, C::mix(p, VALUE_MATE, vno, off));
             continue;
         }
 
@@ -1938,7 +1939,7 @@ moves_loop: // When in check, search starts from here
             // At PV nodes an exact value for a drop that matters
             if (PvNode && v >= T && !Threads.stop.load(std::memory_order_relaxed))
             {
-                Value hi = C::threshold(p, vno, beta - 1);
+                Value hi = C::threshold(p, vno, beta - 1, off);
                 Value childBeta = hi == VALUE_NONE ? VALUE_INFINITE : hi;
                 (ss+1)->pv = pv;
                 (ss+1)->pv[0] = MOVE_NONE;
@@ -1950,14 +1951,14 @@ moves_loop: // When in check, search starts from here
             if (Threads.stop.load(std::memory_order_relaxed))
                 break;
 
-            const Value mixed = C::mix(p, v, vno);
+            const Value mixed = C::mix(p, v, vno, off);
             if (v >= T)
             {
                 best = std::max(best, mixed);
                 if (best >= beta)
                     break;
                 target = std::max(target, best);
-                T = C::threshold(p, vno, target);
+                T = C::threshold(p, vno, target, off);
                 if (T == VALUE_NONE)
                     break;
             }

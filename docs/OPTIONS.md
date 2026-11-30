@@ -38,6 +38,7 @@ Each is on. Turning one off removes that version's rule and nothing else.
 | `HBFeedCastleFix` | v6 | castling is again priced as a rook handed to the partner (a bug) |
 | `HBHoldWhenMated` | v7 | a seat that is mated whatever it plays moves into the mate |
 | `HBHoldPartnerMate` | v7 | a seat whose partner has a forced mate keeps playing its own board |
+| `HBTeamWin` | v8 | winning chances come from our own board's score alone |
 
 To play exactly as an earlier version, also set `HBHoldRace=0` (not listed):
 above 0 it makes the older sitting rules, Stall and Wait, respect the arena's
@@ -45,9 +46,15 @@ one wake timer per turn as well.
 
 | To play as | Set to false | And |
 |---|---|---|
-| v6 (release v1.1.0) | `HBHoldWhenMated`, `HBHoldPartnerMate` | `HBHoldRace=0` |
+| v7 (release v1.1.2) | `HBTeamWin` | |
+| v6 (release v1.1.0) | that and `HBHoldWhenMated`, `HBHoldPartnerMate` | `HBHoldRace=0` |
 | v5 | those and `HBFeedCastleFix` | `HBHoldRace=0` |
 | v4 | those and `HBChance`, `HBAvoidDraw`, `HBSeekDraw` | `HBHoldRace=0` |
+
+The v7 row is not exact. From v1.1.3 a capture of a piece type the receiver
+already holds no longer counts as feeding a mate, and that has no switch. It
+changed the games of 11 of 100 opening pairs and scored 99-101 against
+v1.1.2.
 
 The v6 row is checked: with those three settings this build prints the same
 search output as the v1.1.0 binary on 232 fixed-node decisions.
@@ -62,7 +69,9 @@ Set by measurement. Changing one needs a match.
 | `HBForecastTrust` | 85 | %: share of a forecast arrival that is believed |
 | `HBForecastTrustLate` | 0 | %: the same for captures 3 to 4 plies into a line |
 | `HBForecastPrice` | 50 | %: how much of a capture's value on our board counts on the partner board |
-| `HBWinScale` | 1000 | cp per logistic unit of winning chances |
+| `HBWinScale` | 1000 | cp per logistic unit of winning chances. 2000: 53-47 and 54-45-1, and with `HBTeamWin` no better than 1000; 1200: 45-55 |
+| `HBTeamClamp` | 1500 | cp: limit on the partner board's score in `HBTeamWin`. 3000: the same gain; 700: none |
+| `HBTeamChance` | true | false: `HBTeamWin` acts in the worlds choice only, which changed no move on 150 positions |
 | `HBChanceTrustUs0`, `HBChanceTrustUs1`, `HBChanceLateUs1` | 85, 95, 45 | %: arrival trust for pieces coming to us, by turn |
 | `HBChanceFloorUs0`, `HBChanceFloorUs1` | 100, 375 | basis points: the least chance given to a type our partner could take |
 | `HBChanceTrustThem0`, `HBChanceTrustThem1`, `HBChanceLateThem1` | 50, 90, 30 | %: the same for pieces coming to our opponent |
@@ -85,7 +94,7 @@ Built and correct as far as tested, but with no measured gain. Not decided.
 | `HBChanceCondition` | false | after a chance not taken, a later one uses P(arrived, given not before) | 52-47-1 against off |
 | `HBChanceHold` | false | an arrival goes to the real pocket: dropped now or held | 49-51 against off |
 | `HBFeedEpFix` | false | quiescence prices en passant as a pawn capture | 53-47 against off |
-| `HBFeedTieBreak`, `HBFeedTieMargin` | 0, 80 | among near-equal moves, prefer the one that feeds the cheaper piece | no finished match |
+| `HBFeedTieBreak`, `HBFeedTieMargin` | 0, 80 | among near-equal moves, prefer the one that feeds the cheaper piece | at 30: 59-41, then 43-56-1 on the repeat openings |
 | `HBChanceAspiration` | false | root window as wide as the last swing of the value | no finished match |
 | `HBChanceTable` | (empty) | debug: inject the arrival table, e.g. `+N=90/90,-Q=0/80` | |
 

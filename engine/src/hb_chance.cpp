@@ -43,12 +43,14 @@ struct KeyInit {
   }
 } keyInit;
 
-double win(Value v) {
+double win(Value v, int off) {
   if (v >= VALUE_MATE_IN_MAX_PLY)
       return 1.0;
   if (v <= VALUE_MATED_IN_MAX_PLY)
       return 0.0;
   double cp = double(v) * 100.0 / double(PawnValueEg);
+  if (off)
+      cp += double(off);
   return 1.0 / (1.0 + std::exp(-cp / T.winScale));
 }
 
@@ -60,10 +62,10 @@ void clear_table() {
 
 } // namespace
 
-Value mix(double p, Value vd, Value vno) {
+Value mix(double p, Value vd, Value vno, int off) {
   if (vd <= vno)
       return vno;
-  double wd = win(vd), wn = win(vno);
+  double wd = win(vd, off), wn = win(vno, off);
   // Both mates for the mover, or both mated: the winning chance is the same
   // either way, so the drop changes nothing.
   if (wn >= 1.0 || wd <= 0.0)
@@ -73,20 +75,22 @@ Value mix(double p, Value vd, Value vno) {
       return vno;
   w = std::clamp(w, 1e-12, 1.0 - 1e-12);
   double cp = T.winScale * std::log(w / (1.0 - w));
+  if (off)
+      cp -= double(off);
   const double lim = double(VALUE_TB_WIN_IN_MAX_PLY - 1);
   Value r = Value(std::lround(std::clamp(cp * double(PawnValueEg) / 100.0, -lim, lim)));
   return std::max(r, vno);
 }
 
-Value threshold(double p, Value vno, Value target) {
+Value threshold(double p, Value vno, Value target, int off) {
   Value lo = vno + 1, hi = VALUE_MATE;
-  if (lo > hi || mix(p, hi, vno) <= target)
+  if (lo > hi || mix(p, hi, vno, off) <= target)
       return VALUE_NONE;
   // mix() is non-decreasing in vd: find the smallest vd with mix > target
   while (lo < hi)
   {
       Value mid = Value(int(lo) + (int(hi) - int(lo)) / 2);
-      if (mix(p, mid, vno) > target)
+      if (mix(p, mid, vno, off) > target)
           hi = mid;
       else
           lo = mid + 1;

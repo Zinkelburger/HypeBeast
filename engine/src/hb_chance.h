@@ -54,6 +54,7 @@ struct Table {
   bool aspiration = false;  // HBChanceAspiration: root window as wide as the last swing
   bool condition = false;   // HBChanceCondition: a later chance after one not taken is conditional
   bool hold = false;        // HBChanceHold: an arrival goes to the real pocket, dropped now or held
+  int teamB = 0;            // HBTeamWin + HBTeamChance: partner-board score for the root side's team (cp), else 0
   std::string source;       // "forecast" or "injected"
 };
 
@@ -145,11 +146,21 @@ inline double prob(Color c, int ply, PieceType pt, uint32_t seen = 0) {
 /// mix in winning-chance space, never below vno. A mate for the mover has
 /// winning chance 1, being mated 0. The result stays inside the non-mate
 /// range unless both inputs are mates.
-Value mix(double p, Value vd, Value vno);
+/// off (cp, HBTeamWin): the partner board's score for the mover's team. The
+/// chances are then team chances, win(v) = 1 / (1 + exp(-(cp(v) + off) / scale)),
+/// and the mix is turned back into a value by the exact inverse with the same
+/// offset. Mates stay 1 and 0. off = 0 is the plain mix.
+Value mix(double p, Value vd, Value vno, int off = 0);
 
-/// Smallest vd > vno with mix(p, vd, vno) > target, or VALUE_NONE if not
+/// Smallest vd > vno with mix(p, vd, vno, off) > target, or VALUE_NONE if not
 /// even a mate gets there.
-Value threshold(double p, Value vno, Value target);
+Value threshold(double p, Value vno, Value target, int off = 0);
+
+/// The team offset for a node whose side to move is c: +teamB for the root
+/// side, -teamB for its opponent.
+inline int team_offset(Color c) {
+  return c == T.root ? T.teamB : -T.teamB;
+}
 
 /// Builds the table from the forecast lines. present[s][t]: the side that
 /// would capture for receiver s finds a t on the partner board.

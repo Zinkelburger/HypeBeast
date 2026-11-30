@@ -45,7 +45,10 @@ For each move, a seat does this:
 
 Nothing is sampled at random. Every outcome the forecast lists is searched
 and weighted by its probability, and the weighing is done in winning chances
-so that a mate counts as certain and not as a very large score.
+so that a mate counts as certain and not as a very large score. The winning
+chance is the team's (v8): the partner board's score is added to the seat's
+own, so a seat whose partner is winning takes fewer risks and one whose
+partner is losing takes more.
 
 [docs/ENGINE.md](docs/ENGINE.md) explains each step in full: the formulas,
 the numbers, a worked example of each, the known approximations and where
@@ -68,6 +71,7 @@ the search took) and are small. Treat them as screens.
 | v5 against HiveMind at 5000 nodes, 20 games | 13–7, 65.0% (95% 48.0% to 78.9%) |
 | v6's change (castling earns no feed price) against v5, 100 held-out games, 500k nodes | 61–38–1, Elo +81 (95% +12 to +151) |
 | v7 (holds on) against v6, 32 games, 500k nodes: a check that nothing breaks, too small to measure | 17–15, no game ended on the clock |
+| v8's change (team winning chances) against v7, 500 games at 250k, 500k and 1M nodes | 283–213–4, 57.0%, Elo +49 (95% about +19 to +80) |
 
 ## Download and run
 
@@ -110,7 +114,8 @@ go movetime 5000
 - The defaults are the strongest settings measured; nothing needs setting
   beyond the lines above. `uci` lists the options a user sets and one switch
   per version's rules (`HBChance`, `HBAvoidDraw`, `HBSeekDraw` for v5,
-  `HBFeedCastleFix` for v6, `HBHoldWhenMated`, `HBHoldPartnerMate` for v7).
+  `HBFeedCastleFix` for v6, `HBHoldWhenMated`, `HBHoldPartnerMate` for v7,
+  `HBTeamWin` for v8).
   Fitted values and experiments that are off are listed only with
   `HB_EXPERIMENTAL=1` in the environment. `docs/OPTIONS.md` describes every
   option and how to play as an earlier version; `docs/REJECTED.md` records
@@ -177,6 +182,8 @@ seven moves that handed HiveMind's side the mating piece);
 `tests/test_hold_race.py`, `tests/test_hold_timer_arena.py` and
 `tests/test_hold_partner.py` check the holds and their clock race;
 `tests/hold_set.py` replays the holds of games lost on the flag.
+`tests/test_team_win.py` checks the partner board's score that the winning
+chances use (`team_b`).
 `scripts/run_hivemind_benchmark.sh` and `scripts/hm_match.sh` play a binary
 against HiveMind through the arena. The arena needs a local patch for
 HiveMind's occasional `bestmove (none)`; PLAN.md (revision 10) describes it.

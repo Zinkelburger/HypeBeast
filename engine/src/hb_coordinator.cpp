@@ -154,6 +154,24 @@ ProbeCache Cache;        // this go's probes; prices and F share the partner one
 bool PricesOn = false;   // this go's main-pool searches use feed prices
 Forecast Fc;             // this go's arrival forecast (v4)
 bool WorldsOn = false;   // this go chooses over forecast worlds
+bool TeamWinOn = false;  // HBTeamWin: this go's winning chances are team chances
+int  TeamB = 0;          // HBTeamWin: partner-board score for our team (cp, clamped), 0 without a forecast
+
+// HBTeamWin: B, our partner's board score for our team from the forecast's
+// best line (cp, positive = good for our partner), clamped to
+// [-HBTeamClamp, +HBTeamClamp]; a forced mate on that board is the clamp.
+// 0 when the forecast did not run.
+int team_b(const Forecast& f, int clampCp) {
+  if (!f.ready || f.lines.empty() || f.lines[0].value == VALUE_NONE)
+      return 0;
+  const Value v = f.lines[0].value;           // for the side to move on the partner board
+  const int sign = f.moverIsPartner ? 1 : -1;
+  if (v >= VALUE_MATE_IN_MAX_PLY && v < VALUE_INFINITE)
+      return sign * clampCp;
+  if (v <= VALUE_MATED_IN_MAX_PLY && v > -VALUE_INFINITE)
+      return -sign * clampCp;
+  return std::clamp(sign * to_cp(v), -clampCp, clampCp);
+}
 
 // This go's searches of our own board that can supply a move, kept only for
 // the decision_line report. The move choice never reads them.
@@ -793,6 +811,9 @@ void prepare_forecast(CoordinatorContext& ctx) {
   Fc = Forecast();
   WorldsOn = false;
   Chance::Planned = false;
+  TeamWinOn = bool(Options["HBTeamWin"]);
+  TeamB = 0;
+  Chance::T.teamB = 0;
   Budget& b = ctx.budget;
   bool bigEnough = b.node_limited() ? b.total_nodes() > Coef::PriceMinNodes
                                     : b.time_limited() && b.total_ms() >= Coef::PriceMinMs;
@@ -830,6 +851,12 @@ void prepare_forecast(CoordinatorContext& ctx) {
   ctx.worker.set_hash_mb(Coef::WorldHashMb);
   Fc = make_forecast(ctx);
   WorldsOn = worlds;
+  if (TeamWinOn)
+  {
+      TeamB = team_b(Fc, int(Options["HBTeamClamp"]));
+      if (bool(Options["HBTeamChance"]))
+          Chance::T.teamB = TeamB;
+  }
   if (worlds)
   {
       ctx.log.set("worlds", std::to_string(Fc.worlds.size()));
@@ -865,6 +892,8 @@ Decision coordinate(CoordinatorContext& ctx) {
   MoveList<LEGAL> legal(root);
   DecisionLog& log = ctx.log;
   std::ostringstream js;                      // hb_coord report
+  if (TeamWinOn)
+      js << ",\"team_b\":" << TeamB;
   Own = OwnSearches();
   auto finish = [&](Decision dec, const std::string& why) {
       dec.reason = why;
@@ -1547,9 +1576,11 @@ Decision coordinate(CoordinatorContext& ctx) {
           else
               pNone += runs[i].p;
       const double scale = double(int(Options["HBWinScale"]));
+      // HBTeamWin: the team's chance, our score plus our partner's (B); 0 off.
+      const int teamB = TeamWinOn ? TeamB : 0;
       // A mate on our board decides the game; any other score only shifts the odds.
       auto win = [&](int cp) {
-          return cp >= 90000 ? 1.0 : cp <= -90000 ? 0.0 : 1.0 / (1.0 + std::exp(-double(cp) / scale));
+          return cp >= 90000 ? 1.0 : cp <= -90000 ? 0.0 : 1.0 / (1.0 + std::exp(-double(cp + teamB) / scale));
       };
       if (runs[0].scored)
           for (auto& c : cands)
@@ -1562,7 +1593,7 @@ Decision coordinate(CoordinatorContext& ctx) {
                       e += runs[i].p * win(runs[i].value[c.move]);
               c.E = e;
               double q = std::clamp(e, 1e-4, 1.0 - 1e-4);
-              c.Sraw = int(std::lround(scale * std::log(q / (1.0 - q))));
+              c.Sraw = int(std::lround(scale * std::log(q / (1.0 - q)))) - teamB;
               c.S = std::clamp(c.Sraw, -Coef::FiniteCap, Coef::FiniteCap);
               const int v0 = runs[0].value[c.move];
               c.mate = v0 >= 90000 ? 1 : v0 <= -90000 ? -1 : 0;
@@ -2017,7 +2048,9 @@ Decision draw_policy(CoordinatorContext& ctx, Decision d) {
   {
       ctx.log.set("coord_reason", action);
       const std::string line = decision_line(ctx, d.move, &avoidSearch, "avoid_draw");
-      sync_cout << "info string hb_coord {\"reason\":" << json_str(action) << ",\"draw\":" << js.str() << line << "}" << sync_endl;
+      sync_cout << "info string hb_coord {\"reason\":" << json_str(action)
+                << (TeamWinOn ? ",\"team_b\":" + std::to_string(TeamB) : std::string())
+                << ",\"draw\":" << js.str() << line << "}" << sync_endl;
   }
   return d;
 }

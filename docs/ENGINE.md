@@ -34,7 +34,7 @@ network was not retrained.
 | Arrival | A piece captured on the partner board that lands in a pocket on our board. |
 | Feed | To let a piece be captured, which hands it to the capturer's partner. |
 | Sit | To decline to move while on turn. Our clock runs and our board is frozen: nobody can capture or drop on it. |
-| Winning chance | A score turned into a probability: `1 / (1 + exp(-cp / 1000))`. A forced mate is 1 or 0. |
+| Winning chance | A score turned into a probability: `1 / (1 + exp(-cp / 1000))`. A forced mate is 1 or 0. Since v8 the score is our board's plus the partner board's (see "Winning chances are the team's"). |
 
 A captured piece keeps its colour and goes to the player of that colour on the
 other board. If we are White on board A, our partner is Black on board B:
@@ -72,6 +72,9 @@ out of one budget of time or nodes.
 6. **Team rules** on the chosen move: take a verified win, do not feed a
    mating drop, sit when sitting is better than any move, handle the referee's
    draws.
+
+In steps 4 and 5 a score becomes a winning chance for the team: the partner
+board's score from step 3 is added to ours first (since v8).
 
 With the forecast on, about 13% of the budget goes to the forecast, about 45%
 to the main search and the rest to the worlds. The main search runs on the
@@ -316,6 +319,48 @@ Chance nodes and worlds are used together, and that is measured. The chance
 search without the worlds scored 14–26 against v4. With both it scored
 67–31–2 against v4 on held-out openings.
 
+## Winning chances are the team's
+
+*Since v8; switch `HBTeamWin`; `team_b()` and `prepare_forecast()` in
+`hb_coordinator.cpp`, `mix()` and `threshold()` in `hb_chance.cpp`.*
+
+A game is lost when either board is lost, so how much a risk on our board
+matters depends on the other board. Up to v7 a winning chance came from our
+board's score alone. Now the partner board's score is added first:
+
+```
+win(v) = 1 / (1 + exp(-(v + B) / 1000))
+```
+
+`B` is the score of the forecast's best partner-board line, from our team's
+side, held between -1500 and +1500 cp (`HBTeamClamp`). A forced mate there
+counts as the limit. Without a forecast `B` is 0. It is worked out once per
+`go`, before the main search, and printed as `team_b` in `hb_coord`.
+
+It is used in the two places that average winning chances:
+
+- **The chance mix** (section 3). At our nodes the offset is `+B`; at our
+  opponent's nodes, where scores are from their side, it is `-B`. The mixed
+  chance is turned back into a score for our board by taking `B` off again.
+- **The worlds choice** (section 4), the same way inside `E(m)`.
+
+Take the example of section 3: our best real move is worth 0 cp, a knight
+that arrives with p = 0.5 mates. With `B` = 0 the node is worth about +1100.
+With our partner 1000 cp ahead it is worth about +860: the team is likely to
+win anyway, so the chance of a mate adds less. With our partner 1000 cp behind
+it is worth about +1550: the team needs that mate. The same holds for our
+opponent's arrivals. A seat whose partner is winning gives more weight to a
+piece that may arrive against it, and a seat whose partner is losing gives
+less.
+
+Measured against the same build with the switch off, on `bench-v1` and
+`bench-v1-repeat`, 100 games a match: 55-42-3 and 59-40-1 at 500k nodes,
+59-41 and 55-45 at 250k, 55-45 at 1M. Together 283-213-4 (57.0%), decisive
+pairs 81-45 (p 0.002). With the limit at 3000 cp it scored 54-43-3; at 700
+cp the gain was gone (51-48-1). Nearly all of it comes from the chance mix:
+with the offset in the worlds choice only (`HBTeamChance=false`), no move
+changed on 150 positions.
+
 ## 5. Team rules on the chosen move
 
 These checks play out concrete moves on both boards under the referee's
@@ -441,6 +486,7 @@ forecast to know how our partner stands. A longer search with
 | v5 | chance inside the search, referee draws | `HBChance`, `HBAvoidDraw`, `HBSeekDraw` |
 | v6 | castling earns no feed price | `HBFeedCastleFix` |
 | v7 (release v1.1.1) | holds, with the clock race | `HBHoldWhenMated`, `HBHoldPartnerMate` |
+| v8 (release v1.1.3) | winning chances count the partner board | `HBTeamWin` |
 
 ## Seeing it think
 
@@ -451,7 +497,7 @@ Each step prints what it found as an `info string` line of JSON:
 | `hb_prices`, `hb_values` | feed prices, and the unhalved piece values behind them |
 | `hb_forecast` | partner-board lines, weights, piece values on our board, worlds |
 | `hb_chance`, `hb_chance_stats` | the arrival table; how many drops were tried and how many changed a value |
-| `hb_coord` | candidates, tiers, each world's scores, the reason for the final choice |
+| `hb_coord` | candidates, tiers, each world's scores, the reason for the final choice, `team_b` |
 | `hb_draw` | drawing moves and what the draw policy did |
 | `hb_summary` | one line per decision |
 
@@ -475,7 +521,7 @@ All under `engine/src/`.
 | `hb_team_state.cpp` | the two boards with transfers; the port of the referee's mate and draw rules |
 | `hb_probe.cpp` | the budget and its phases; the main search runner; the single-threaded worker for all other searches |
 | `hb_forecast.cpp` | partner-board lines, weights, worlds |
-| `hb_chance.cpp` | the arrival table and the winning-chance mix |
+| `hb_chance.cpp` | the arrival table and the winning-chance mix, with the team offset |
 | `search.cpp` | `chance_pass()`: the chance node; the chance ply and hash key in `search()` |
 | `position.cpp`, `evaluate.cpp` | the running feed-price total and its place in the evaluation |
-| `hb_coordinator.cpp` | feed prices, candidates, worlds, exposure tiers, sitting, draws |
+| `hb_coordinator.cpp` | feed prices, the partner board's score for the team (`team_b()`), candidates, worlds, exposure tiers, sitting, draws |
